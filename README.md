@@ -122,7 +122,9 @@ without a terminal, answers no.
    without `origin`, the account GitHub CLI is signed in to. It then downloads
    `<owner>/.github/defaults/` through the GitHub API. When there is no such
    folder, it says so, writes the release workflow as described under
-   [Without defaults](#without-defaults), and stops there.
+   [Without defaults](#without-defaults), and stops there. When a default
+   file [pins a release](#files) of `<owner>/.github`, it also reads that
+   repository's latest release, and stops here if there is none.
 2. **Git.** Outside a Git working tree, it runs `git init -b main` (the base
    branch) in the current folder. The current branch must be the base branch;
    otherwise it stops and asks you to switch. One exception: when the base
@@ -454,6 +456,24 @@ templated:
 | `{{owner}}` | The repository owner, such as `octocat`. |
 | `{{repo}}` | The repository name. |
 | `{{year}}` | The current year, such as `2026`. |
+| `{{defaults_sha}}` | The full commit SHA of the latest release of `<owner>/.github`. |
+| `{{defaults_tag}}` | The tag of that release, such as `v1.2.3`. |
+
+The last two are for a default file that calls a shared workflow kept in
+`<owner>/.github`, pinned to a release by its commit:
+
+```yaml
+    uses: {{owner}}/.github/.github/workflows/scan.yml@{{defaults_sha}} # {{defaults_tag}}
+```
+
+A commit written into the file itself would always name an older release,
+because a release cannot name its own commit. `init` fills in the latest
+release when it runs instead, so a new repository starts on it, and Dependabot
+moves the pin from there. The latest release is the one GitHub marks as
+latest: never a draft or a pre-release. `init` looks it up only when a file
+uses one of the two placeholders. If `<owner>/.github` has no release then,
+`init` stops before it sets anything up. A gh-release-flow older than v2.5.0
+does not know these placeholders and copies them as they are.
 
 A file without placeholders is copied byte for byte. Files are copied as
 regular files: symbolic links are refused, and the executable bit is not
@@ -691,10 +711,11 @@ commands above; these internal functions implement that interface.
 | `release_workflow_template` | Prints the release workflow for a base branch. |
 | `confirm` | Asks a `[y/N]` question on the terminal. |
 | `write_release_workflow` | Writes the release workflow into the repository, refusing to replace a different file without `--force`: `init` without defaults. |
-| `fetch_defaults` | Downloads `<owner>/.github/defaults/`, validates its paths and rulesets, and reports unknown files. |
+| `read_defaults_release` | Reads the tag and the commit of the latest release of `<owner>/.github`. |
+| `fetch_defaults` | Downloads `<owner>/.github/defaults/`, validates its paths and rulesets, reports unknown files, and reads the latest release when a file pins it. |
 | `join_list` | Joins items with a separator. |
 | `stop_partway` | Stops `init` after a failed call, listing the calls made and not made. |
-| `fill_placeholders` | Replaces `{{owner}}`, `{{repo}}` and `{{year}}` in a copied file. |
+| `fill_placeholders` | Replaces `{{owner}}`, `{{repo}}`, `{{year}}`, `{{defaults_sha}}` and `{{defaults_tag}}` in a copied file. |
 | `init_workflow` | Validates `init`'s arguments, finds the owner and their defaults, and falls back to the release workflow alone without them. |
 | `init_from_defaults` | Runs `init` with defaults: Git, the GitHub repository, files, commit and push, settings, rulesets, and the summary. |
 | `setup_make` | Writes the user-wide Make targets and `make` shell function, and adds them to the shell profile. |
@@ -723,7 +744,7 @@ make test
 ```
 
 It creates temporary local repositories and a fake `gh` executable to exercise
-release workflow generation, repository setup from a fake defaults repository, branch creation, PR creation and body refresh, changelog rendering, stale and
+release workflow generation, repository setup from a fake defaults repository, pinning a default file to the latest release, branch creation, PR creation and body refresh, changelog rendering, stale and
 diverged branch refusals, merge guards, the merge itself, already-merged
 recovery, safe branch cleanup, the Make targets, and version normalization. It ignores your Git
 configuration and never modifies the working repository.

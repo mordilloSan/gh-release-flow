@@ -54,8 +54,9 @@ cat >"$bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 args=" $* "
-# gh api: the owner's .github repository is the Git repository GH_DEFAULTS (none when unset), the
-# repository's rulesets are "target<TAB>name" lines in GH_RULESETS, and every call is logged to GH_API_LOG.
+# gh api: the owner's .github repository is the Git repository GH_DEFAULTS (none when unset) and its latest
+# release is the tag GH_DEFAULTS_RELEASE (none when unset), the repository's rulesets are "target<TAB>name"
+# lines in GH_RULESETS, and every call is logged to GH_API_LOG.
 if [[ $1 == api ]]; then
 	endpoint=$2 method=GET input='' jq='' raw=0
 	shift 2
@@ -111,6 +112,17 @@ if [[ $1 == api ]]; then
 			echo "fake gh: unexpected blob query $jq" >&2
 			exit 1
 		fi
+		;;
+	'GET repos/owner/.github/releases/latest')
+		if [[ -z ${GH_DEFAULTS_RELEASE:-} ]]; then
+			echo '{"message":"Not Found","status":"404"}'
+			echo 'gh: Not Found (HTTP 404)' >&2
+			exit 1
+		fi
+		printf '%s\n' "$GH_DEFAULTS_RELEASE"
+		;;
+	'GET repos/owner/.github/commits/tags/'*)
+		git -C "$GH_DEFAULTS" rev-parse --verify --quiet "refs/tags/${endpoint#*/commits/tags/}^{commit}"
 		;;
 	'GET repos/owner/project/rulesets') cat -- "$GH_RULESETS" 2>/dev/null || true ;;
 	'GET repos/owner/project/commits/'*/pulls)
@@ -580,7 +592,7 @@ settings_sent=$(printf '%s\n' \
 defaults_init() {
 	local dir=$1
 	shift
-	(cd "$dir" && PATH="$bin:$PATH" GH_DEFAULTS=$dotgithub GH_API_LOG=$api_log GH_RULESETS=$rulesets_file \
+	(cd "$dir" && PATH="$bin:$PATH" GH_DEFAULTS=${GH_DEFAULTS:-$dotgithub} GH_API_LOG=$api_log GH_RULESETS=$rulesets_file \
 		GH_NEW_ORIGIN=$dir.git GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com \
 		GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com "$script_dir/gh-release-flow" init "$@")
 }
@@ -735,6 +747,46 @@ grep -Fxq 'POST repos/owner/project/branches/master/rename {"new_name": "main"}'
 [[ -z $(git -C "$pushed" for-each-ref refs/remotes/origin/master) ]]
 [[ $out == *'Git:        done, renamed master to main here and on owner/project'* && $out == *'Push:       done'* ]]
 [[ $(git --git-dir="$pushed.git" log -1 --format=%s main) == 'chore: add repository defaults' ]]
+
+# A default file that pins the owner's shared workflows gets the commit and the tag of the latest release of
+# the owner's .github repository, not of its newest commit or newest tag. Defaults without those placeholders
+# never ask for the release.
+if grep -q 'releases/latest' "$api_log"; then
+	echo 'defaults without release placeholders asked for the latest release' >&2
+	exit 1
+fi
+pinned=$test_root/pinned-defaults
+mkdir -p "$pinned/defaults/files/.github/workflows"
+printf 'jobs:\n  scan:\n    uses: {{owner}}/.github/.github/workflows/scan.yml@{{defaults_sha}} # {{defaults_tag}}\n' \
+	>"$pinned/defaults/files/.github/workflows/scan.yml"
+git -C "$pinned" init -q
+git -C "$pinned" add -A
+for subject in defaults 'the release' 'a pre-release' 'not released'; do
+	git -C "$pinned" -c user.name=t -c user.email=t@example.com commit --allow-empty -qm "$subject"
+	[[ $subject != 'the release' ]] || git -C "$pinned" -c user.name=t -c user.email=t@example.com tag -a -m v1.1.0 v1.1.0
+	[[ $subject != 'a pre-release' ]] || git -C "$pinned" tag v2.0.0-rc.1
+done
+released=$(git -C "$pinned" rev-parse 'v1.1.0^{commit}')
+: >"$rulesets_file"
+# Without a release, init stops at the lookup: no Git repository, no GitHub repository, no file.
+unreleased=$test_root/unreleased/project
+mkdir -p "$unreleased"
+: >"$api_log"
+GH_DEFAULTS=$pinned fails_with 'but owner/.github has no release' defaults_init "$unreleased" <<<y
+[[ ! -e $unreleased/.git && -z $(ls -A "$unreleased") ]]
+if grep -q 'repo create' "$api_log"; then
+	echo 'init without a release to pin created the repository' >&2
+	exit 1
+fi
+# A release whose commit GitHub cannot name stops it the same way.
+GH_DEFAULTS=$pinned GH_DEFAULTS_RELEASE=v0.0.0 fails_with 'Unable to read the commit of the release v0.0.0' defaults_init "$unreleased" <<<y
+GH_DEFAULTS=$pinned GH_DEFAULTS_RELEASE='v1 # x' fails_with 'which init does not write into a file' defaults_init "$unreleased" <<<y
+[[ ! -e $unreleased/.git ]]
+# With one, the file names that release by its commit, with the tag in the comment.
+out=$(GH_DEFAULTS=$pinned GH_DEFAULTS_RELEASE=v1.1.0 defaults_init "$unreleased" <<<$'y\nn')
+[[ $(tail -n 1 "$unreleased/.github/workflows/scan.yml") == "    uses: owner/.github/.github/workflows/scan.yml@$released # v1.1.0" ]]
+[[ $out == *"==> Latest release of owner/.github: v1.1.0 (${released:0:7})"* ]]
+[[ $out == *'Defaults:   done, read from owner/.github, pinned to its release v1.1.0'* ]]
 
 # version is the release tag of the tool's own clone, and unknown for a copy outside one.
 tool_clone=$test_root/tool
