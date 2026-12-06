@@ -791,11 +791,32 @@ write_release_workflow() {
 	echo "    Review and commit it to $DEFAULT_BASE_BRANCH, then run 'gh release-flow start-dev'."
 }
 
+# Sets DEFAULTS_TAG and DEFAULTS_SHA to the tag and the commit of the latest release of $1/.github, for the
+# default files that pin its shared workflows to a release. Stops when there is no release to name.
+read_defaults_release() {
+	local owner=$1 dir=$DEFAULTS_DIR
+	if ! DEFAULTS_TAG=$(gh api "repos/$owner/.github/releases/latest" --jq .tag_name 2>"$dir/error"); then
+		grep -q 'HTTP 404' "$dir/error" &&
+			die "A file in $owner/.github/defaults/files/ uses {{defaults_sha}} or {{defaults_tag}}, but $owner/.github has no release."
+		cat -- "$dir/error" >&2
+		die "Unable to read the latest release of $owner/.github."
+	fi
+	# Both are written into files, so each must look like what it is.
+	[[ $DEFAULTS_TAG =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] ||
+		die "The latest release of $owner/.github has the tag '$DEFAULTS_TAG', which init does not write into a file."
+	DEFAULTS_SHA=$(gh api "repos/$owner/.github/commits/tags/$DEFAULTS_TAG" --jq .sha 2>/dev/null) || DEFAULTS_SHA=''
+	[[ $DEFAULTS_SHA =~ ^[0-9a-f]{40}$ ]] ||
+		die "Unable to read the commit of the release $DEFAULTS_TAG of $owner/.github."
+	echo "==> Latest release of $owner/.github: $DEFAULTS_TAG (${DEFAULTS_SHA:0:7})"
+}
+
 # Downloads <owner>/.github/defaults/ for the owner $1 into DEFAULTS_DIR, through the Git tree and blob API,
-# and fills the caller's default_files, ruleset_files, ruleset_names and ruleset_targets. Returns 1 when the
-# owner has no defaults/ folder there. init reads these files as data and never runs them.
+# and fills the caller's default_files, ruleset_files, ruleset_names and ruleset_targets. When a file under
+# files/ uses {{defaults_sha}} or {{defaults_tag}}, it also reads the latest release of <owner>/.github.
+# Returns 1 when the owner has no defaults/ folder there. init reads these files as data and never runs them.
 fetch_defaults() {
 	local owner=$1 dir=$DEFAULTS_DIR listing mode sha path rel entry known meta rs_name rs_target
+	DEFAULTS_TAG='' DEFAULTS_SHA=''
 	if ! listing=$(gh api "repos/$owner/.github/git/trees/HEAD?recursive=1" --jq '
 		if .truncated then error("the file list of \(.url) is truncated") else
 			.tree[] | select(.type == "blob" and (.path | startswith("defaults/"))) | [.mode, .sha, .path] | @tsv
@@ -855,6 +876,10 @@ fetch_defaults() {
 				die "Unable to download $path from $owner/.github."
 		fi
 	done <<<"$listing"
+	# The release is looked up here, before init sets anything up, and only when a file asks for it.
+	if [[ -d $dir/files ]] && grep -rFq -e '{{defaults_sha}}' -e '{{defaults_tag}}' -- "$dir/files"; then
+		read_defaults_release "$owner"
+	fi
 }
 
 # Prints the items $2... joined with the separator $1.
@@ -886,14 +911,18 @@ stop_partway() {
 	die "$message"
 }
 
-# Replaces {{owner}}, {{repo}} and {{year}} in the file $1 with $2, $3 and $4, and keeps every other byte.
+# Replaces {{owner}}, {{repo}} and {{year}} in the file $1 with $2, $3 and $4, and {{defaults_sha}} and
+# {{defaults_tag}} with the commit and the tag fetch_defaults read, and keeps every other byte.
 fill_placeholders() {
 	local text owner_tag='{{owner}}' repo_tag='{{repo}}' year_tag='{{year}}'
-	grep -Fq -e "$owner_tag" -e "$repo_tag" -e "$year_tag" -- "$1" || return 0
+	local sha_tag='{{defaults_sha}}' release_tag='{{defaults_tag}}'
+	grep -Fq -e "$owner_tag" -e "$repo_tag" -e "$year_tag" -e "$sha_tag" -e "$release_tag" -- "$1" || return 0
 	IFS= read -r -d '' text <"$1" || true
 	text=${text//"$owner_tag"/$2}
 	text=${text//"$repo_tag"/$3}
 	text=${text//"$year_tag"/$4}
+	text=${text//"$sha_tag"/$DEFAULTS_SHA}
+	text=${text//"$release_tag"/$DEFAULTS_TAG}
 	printf '%s' "$text" >"$1"
 }
 
@@ -988,7 +1017,7 @@ init_from_defaults() {
 	local branch root folder rulesets remote_info year rel i file method path list push_line line
 	local have_base=0 branch_ruleset=0 codeql_held=0 kept_rulesets='' held_rulesets=''
 	local -a summary=() plan=() to_write=() kept=() pending=() push_args=() apply=() names=() api_args=() create=() parts=()
-	summary+=("Defaults|done, read from $owner/.github")
+	summary+=("Defaults|done, read from $owner/.github${DEFAULTS_TAG:+, pinned to its release $DEFAULTS_TAG}")
 
 	# 2. Git: a new repository on the base branch, or the current one, which must be on the base branch.
 	if [[ $(git rev-parse --is-inside-work-tree 2>/dev/null) == true ]]; then
