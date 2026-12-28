@@ -145,11 +145,14 @@ generate_changelog() {
 	local -A entries=() logins=() earlier=() first_link=()
 	local breaking_entries='' security_entries='' newcomers=''
 	[[ -n $commit_range ]] && log_args+=("$commit_range")
-	# Emails with a commit in the previous release: their authors are not new.
+	# Authors with a commit in the previous release are not new. Each is known by email, or by name when the
+	# commit has none, as in history imported from elsewhere: an array takes no empty key.
 	if [[ -n $previous ]]; then
-		while IFS= read -r email; do
-			earlier[${email,,}]=1
-		done < <(git log --format='%aE' "$previous")
+		while IFS=$'\x1f' read -r email author; do
+			key=${email,,}
+			[[ -n $key ]] || key="name:$author"
+			earlier[$key]=1
+		done < <(git log --format='%aE%x1f%aN' "$previous")
 	fi
 
 	while IFS= read -r -d '' subject &&
