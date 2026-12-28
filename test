@@ -27,7 +27,7 @@ api_log=$test_root/gh-api
 rulesets_file=$test_root/gh-rulesets
 # The changelog's lookups: "email<TAB>login", "subject<TAB>PR number" and "GHSA id<TAB>severity<TAB>reporters".
 export GH_LOGINS=$test_root/gh-logins GH_COMMIT_PRS=$test_root/gh-commit-prs GH_ADVISORIES=$test_root/gh-advisories
-printf 'tester@example.com\towner\nann@example.com\tann\nbot@dependabot.com\tdependabot[bot]\n' >"$GH_LOGINS"
+printf 'tester@example.com\towner\nann@example.com\tann\nbot@dependabot.com\tdependabot[bot]\n\told\n' >"$GH_LOGINS"
 printf 'fix(ui): close the menu\t21\n' >"$GH_COMMIT_PRS"
 printf 'GHSA-c2f3-g4h5-j6m7\thigh\t@rep\nGHSA-m7j6-h5g4-f3c2\tmedium\t\n' >"$GH_ADVISORIES"
 mkdir -p "$repo" "$bin"
@@ -36,6 +36,8 @@ git -C "$repo" init -q
 git -C "$repo" config user.name 'John Smith'
 git -C "$repo" config user.email tester@example.com
 git -C "$repo" commit --allow-empty -qm 'chore: base'
+# History imported from elsewhere may hold a commit whose author has no email.
+git -C "$repo" commit --allow-empty -qm 'chore: imported work' --author='Old Hand <>'
 git -C "$repo" branch -M main
 git -C "$repo" tag v0.1.0
 unrelated=$(git -C "$repo" commit-tree "$(git -C "$repo" write-tree)" -m 'unrelated release')
@@ -326,6 +328,7 @@ git -C "$repo" commit --allow-empty -qm 'fix(web): escape the name' -m 'Security
 git -C "$repo" commit --allow-empty -qm 'fix(db): unknown advisory' -m 'Security: GHSA-2222-3333-4444'
 git -C "$repo" commit --allow-empty -qm 'feat(cfg): rename the option' -m 'BREAKING CHANGE: the old name is refused'
 git -C "$repo" commit --allow-empty -qm 'build(deps): bump x' --author='dependabot[bot] <bot@dependabot.com>'
+git -C "$repo" commit --allow-empty -qm 'docs: recall the import' --author='Old Hand <>'
 : >"$body"
 out=$(flow open-pr 2>&1)
 body_text=$(<"$body")
@@ -341,6 +344,8 @@ url=https://github.com/owner/project
 [[ $out == *"Security footer 'maybe'"* && $body_text == *'- read the footer ('* ]]
 [[ $body_text == *"- **cfg**: the old name is refused ("* && $body_text == *"- **cfg**: rename the option ("* ]]
 [[ $body_text == *'- **deps**: bump x ('* && $body_text != *'@dependabot'* ]]
+# An author without an email is known by name: one with a commit in the previous release is not new.
+[[ $body_text == *'- recall the import ('*') by @old'* && $body_text != *'@old made their first contribution'* ]]
 # Each security fix is listed once, under Security, and the sections keep their order.
 [[ $(grep -c 'check the token' <<<"$body_text") == 1 && $(grep -c 'set a minimum version' <<<"$body_text") == 1 ]]
 [[ $(grep -E '^##' <<<"$body_text" | tr '\n' '|') == "## What's Changed|### Breaking Changes|### Security|### Features|### Bug Fixes|### Performance|### Documentation|### Build|### Chores|### Other Changes|## New Contributors|" ]]
